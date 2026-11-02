@@ -23,9 +23,9 @@ import crypto from 'crypto';
 // Server-side source of truth for pricing. The browser only ever sends
 // a tier CODE (e.g. "tier1"), never an amount.
 const TIERS = {
-  tier1: { amount: '1746.00', itemName: 'Azanco Tier 1', members: 'Up to 3 team members' },
-  tier2: { amount: '2700.00', itemName: 'Azanco Tier 2', members: 'Up to 7 team members' },
-  tier3: { amount: '3600.00', itemName: 'Azanco Tier 3', members: 'Unlimited team members' },
+  tier1: { amount: '299.00', itemName: 'Azanco Starter', members: 'Up to 3 team members' },
+  tier2: { amount: '549.00', itemName: 'Azanco Growth', members: 'Up to 7 team members' },
+  tier3: { amount: '899.00', itemName: 'Azanco Pro', members: 'Unlimited team members' },
 };
 
 // PayFast's checkout (redirect) signature uses THIS FIXED FIELD ORDER —

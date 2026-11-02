@@ -31,9 +31,9 @@
 import crypto from 'crypto';
 
 const TIER_AMOUNTS = {
-  tier_1: '1746.00',
-  tier_2: '2700.00',
-  tier_3: '3600.00',
+  tier_1: '299.00',
+  tier_2: '549.00',
+  tier_3: '899.00',
 };
 
 // subscription_tier's internal GHL field ID — found via debug logging on

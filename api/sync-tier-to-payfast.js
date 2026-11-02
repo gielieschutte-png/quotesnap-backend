@@ -18,9 +18,9 @@ import crypto from 'crypto';
 // Single source of truth for tier pricing (ZAR, matches payfast-webhook.js
 // and the Base44 checkout links). Keep this in sync if pricing changes.
 const TIER_AMOUNTS = {
-  tier_1: '1746.00',
-  tier_2: '2700.00',
-  tier_3: '3600.00',
+  tier_1: '299.00',
+  tier_2: '549.00',
+  tier_3: '899.00',
 };
 
 export default async function handler(req, res) {

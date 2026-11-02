@@ -58,8 +58,8 @@ const PIPELINE_ID = "OockSDqNecRfQul2RhxH";
 // ── Tier mapping by amount (ZAR) ───────────────────────────────────────────
 function getTierFromAmount(amount) {
   const num = parseFloat(amount);
-  if (num >= 3500) return "tier_3";
-  if (num >= 2600) return "tier_2";
+  if (num >= 750) return "tier_3"; // Pro R899
+  if (num >= 450) return "tier_2"; // Growth R549 (Starter R299 falls through)
   return "tier_1";
 }
 
