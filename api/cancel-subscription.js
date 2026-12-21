@@ -1,30 +1,103 @@
 // api/cancel-subscription.js - Vercel Serverless Function
 // Cancels a PayFast subscription and updates GHL to reflect cancellation.
 // Called from Base44 CancelSubscriptionCard when an Owner confirms cancellation.
+// Only a logged-in Owner can use this, and only for their OWN subscription: the
+// email comes from their Base44 login, never from the request.
 
 import crypto from 'crypto';
+
+// Azanco's app ID in Base44. This is not a secret (it is in the app's web address).
+const BASE44_APP_ID = '6a165d94e2aaced6126d35e7';
+const BASE44_API = `https://base44.app/api/apps/${BASE44_APP_ID}`;
+
+const LOGIN_EXPIRED = 'Your login has expired. Please log in again.';
+const TRY_AGAIN = 'Could not check your login. Please try again in a minute.';
+
+// Reads from Base44 using the logged-in user's own login
+function base44Get(path, authHeader) {
+  return fetch(`${BASE44_API}${path}`, {
+    headers: { Authorization: authHeader, 'X-App-Id': BASE44_APP_ID, Accept: 'application/json' },
+    signal: AbortSignal.timeout(8000),
+  });
+}
+
+// Returns { user } when the login is valid, otherwise { status, error }
+async function checkLogin(authHeader) {
+  if (!/^Bearer \S+$/.test(authHeader)) {
+    console.warn('⚠️ Request blocked — no login was sent');
+    return { status: 401, error: 'Please log in to Azanco and try again.' };
+  }
+  try {
+    const response = await base44Get('/entities/User/me', authHeader);
+    if (response.status >= 500 || response.status === 429) {
+      console.error('❌ Base44 login check unavailable — Status:', response.status);
+      return { status: 503, error: TRY_AGAIN };
+    }
+    if (!response.ok) {
+      console.warn('⚠️ Base44 did not accept the login — Status:', response.status);
+      return { status: 401, error: LOGIN_EXPIRED };
+    }
+    const user = await response.json();
+    if (!user?.id || !user?.email) {
+      console.warn('⚠️ Base44 returned no user for this login');
+      return { status: 401, error: LOGIN_EXPIRED };
+    }
+    return { user };
+  } catch (err) {
+    console.error('❌ Base44 login check failed:', err.message);
+    return { status: 503, error: TRY_AGAIN };
+  }
+}
+
+// Makes sure the user is the CURRENT owner of their company (same rule as the
+// app's usePermission.js). Returns {} when they are, otherwise { status, error }
+async function checkOwner(user, authHeader) {
+  const notOwner = { status: 403, error: 'Only the company Owner can cancel the subscription.' };
+  if (!user.company_id) return notOwner;
+  try {
+    const q = encodeURIComponent(JSON.stringify({ company_id: user.company_id }));
+    const response = await base44Get(`/entities/BusinessProfile?q=${q}`, authHeader);
+    if (!response.ok) {
+      console.error('❌ Company lookup failed — Status:', response.status);
+      return { status: 503, error: 'Could not check your company. Please try again in a minute.' };
+    }
+    const profiles = await response.json();
+    const profile = Array.isArray(profiles) ? profiles.find((p) => p.company_id === user.company_id) : null;
+    const ownerId = profile?.owner_id || profile?.created_by_id;
+    return ownerId && ownerId === user.id ? {} : notOwner;
+  } catch (err) {
+    console.error('❌ Company lookup failed:', err.message);
+    return { status: 503, error: 'Could not check your company. Please try again in a minute.' };
+  }
+}
 
 export default async function handler(req, res) {
   // Handle CORS preflight
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   if (req.method === 'OPTIONS') {
     return res.status(200).end();
   }
   if (req.method !== 'POST') {
-    return res.status(405).json({ error: 'Method not allowed' });
+    return res.status(405).json({ error: 'Method not allowed', message: 'Method not allowed' });
   }
 
   try {
-    const { ownerEmail, cancellationReason } = req.body;
-
-    console.log('🚫 Cancellation request received:', { ownerEmail, cancellationReason });
-
-    if (!ownerEmail) {
-      console.error('❌ Missing field: ownerEmail');
-      return res.status(400).json({ error: 'Missing required field: ownerEmail' });
+    // — Security: must be logged in, and must be the company Owner ----------
+    const authHeader = req.headers.authorization || '';
+    const login = await checkLogin(authHeader);
+    if (!login.user) return res.status(login.status).json({ error: login.error });
+    const owner = await checkOwner(login.user, authHeader);
+    if (owner.error) {
+      console.warn('⚠️ Cancellation refused for user:', login.user.id, '—', owner.error);
+      return res.status(owner.status).json({ error: owner.error });
     }
+
+    const ownerEmail = login.user.email;
+    const cancellationReason = String(req.body?.cancellationReason || '').slice(0, 200);
+
+    console.log('🚫 Cancellation request received from owner:', login.user.id);
 
     // — Environment variables ---------------------------------------------
     const PAYFAST_MERCHANT_ID = process.env.PAYFAST_MERCHANT_ID;
@@ -62,7 +135,7 @@ export default async function handler(req, res) {
     // — Step 1: Find the GHL contact by owner email ------------------------
     const contact = await findGHLContact(ownerEmail, GHL_API_KEY, GHL_LOCATION_ID);
     if (!contact) {
-      console.error('❌ No GHL contact found for:', ownerEmail);
+      console.error('❌ No GHL contact found for owner:', login.user.id);
       return res.status(404).json({ error: 'Contact not found in GHL' });
     }
     const contactId = contact.id;
@@ -81,7 +154,7 @@ export default async function handler(req, res) {
       });
     }
 
-    console.log('✅ Found subscription token:', subscriptionToken);
+    console.log('✅ Found subscription token');
 
     // — Step 3: Cancel the PayFast subscription -----------------------------
     const payfastResult = await cancelPayFastSubscription(
@@ -99,7 +172,7 @@ export default async function handler(req, res) {
       });
     }
 
-    console.log(`✅ PayFast subscription ${subscriptionToken} cancelled successfully.`);
+    console.log(`✅ PayFast subscription cancelled successfully.`);
 
     // — Step 4: Update GHL contact custom fields ----------------------------
     await updateGHLContact(contactId, {
@@ -124,7 +197,7 @@ export default async function handler(req, res) {
       contactId,
     });
   } catch (err) {
-    console.error('❌ Webhook error:', err);
+    console.error('❌ Cancellation error:', err);
     return res.status(500).json({ error: 'Internal server error', details: err.message });
   }
 }
@@ -252,13 +325,10 @@ async function cancelPayFastSubscription(token, merchantId, passphrase, isSandbo
 
     const signature = crypto.createHash('md5').update(signatureInput).digest('hex').toLowerCase();
 
-    console.log('PayFast cancel signature input:', signatureInput);
-
     // PayFast's Recurring Billing API uses the SAME host for sandbox and
     // live — sandbox mode is triggered by a ?testing=true query param, not
     // a different domain (confirmed via developers.payfast.co.za/api).
     const url = `https://api.payfast.co.za/subscriptions/${token}/cancel${isSandbox ? '?testing=true' : ''}`;
-    console.log('PayFast cancel URL:', url);
 
     const response = await fetch(url, {
       method: 'PUT',
